@@ -1,0 +1,1788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jira Issue Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+.check{display:flex;align-items:center;gap:8px;font-weight:600}
+.check input{width:auto}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Jira Issue Doctor</h1><p>Audit a Jira issues CSV export for the backlog rot Jira itself never reports: done issues with no resolution, overdue and stale open work, unassigned high priority issues, missing story points, duplicate summaries, orphan subtasks, childless epics, label case variants and open issues left in a closed sprint.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the Jira issues CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a Jira issues CSV export here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means now)</span></label><input type="text" id="opt-asof" value="2026-12-18" placeholder="2026-12-18"></div>
+<div><label for="opt-stale">Stale days <span class="hint">(--stale-days)</span></label><input type="number" id="opt-stale" step="1" value="30"></div>
+<div><label for="opt-format">Format <span class="hint">(--format)</span></label><select id="opt-format"><option value="text">text</option><option value="json">json</option><option value="csv">csv</option></select></div>
+<div><label for="opt-max">Max examples <span class="hint">(--max-examples)</span></label><input type="number" id="opt-max" step="1" value="5"></div>
+<div><label class="check" for="opt-verbose"><input type="checkbox" id="opt-verbose"> Verbose <span class="hint">(--verbose)</span></label></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="sample-clean" type="button">Load clean sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/jira-issue-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of jira_issue_doctor.py. No DOM access in this block.
+// Datetimes are {micro: BigInt UTC epoch microseconds, off: BigInt
+// offset microseconds} so wall-clock formatting matches Python's
+// aware datetime strftime and comparisons match absolute time.
+var VERSION = "1.0.0";
+var DEFAULT_STALE_DAYS = 30;
+var DEFAULT_MAX_EXAMPLES = 5;
+var OLD_DONE_SPRINT_DAYS = 90;
+var VALID_PRIORITIES = ["highest", "high", "medium", "low", "lowest"];
+var HIGH_PRIORITIES = ["highest", "high"];
+var DONE_WORDS = ["done", "resolved", "closed", "complete",
+  "completed", "cancelled", "canceled", "rejected", "won't fix",
+  "wont fix"];
+var OPEN_WORDS = ["to do", "todo", "open", "in progress",
+  "in review", "backlog", "new", "reopened", "blocked", "waiting",
+  "selected", "in testing", "testing", "qa", "ready", "triage",
+  "on hold", "hold", "pending", "in development", "development",
+  "deploy", "code review", "review"];
+var NO_RESOLUTION = ["", "unresolved", "none", "-"];
+var NO_PERSON = ["", "unassigned", "none", "-", "anonymous"];
+var PLACEHOLDER_SUMMARIES = ["", "nosummary", "none", "na",
+  "untitled", "notitle", "test", "testing", "tbd"];
+var TIMESTAMP_FORMATS = [
+  "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+  "%Y-%m-%d", "%d/%b/%y %I:%M %p", "%d/%b/%Y %I:%M %p",
+  "%d/%b/%y %H:%M", "%d/%b/%Y %H:%M", "%d/%b/%y", "%d/%b/%Y",
+  "%d %b %Y %H:%M", "%d %b %Y", "%b %d %Y %I:%M %p",
+  "%b %d %Y %H:%M", "%b %d %Y", "%d/%m/%Y %H:%M",
+  "%m/%d/%Y %H:%M", "%d/%m/%Y", "%m/%d/%Y"];
+var FIELD_HEADERS = [
+  ["key", ["issue key", "key", "issue", "ticket key"]],
+  ["issue_id", ["issue id", "id"]],
+  ["summary", ["summary", "title", "issue summary"]],
+  ["type", ["issue type", "type", "issuetype"]],
+  ["status", ["status", "issue status"]],
+  ["priority", ["priority", "issue priority"]],
+  ["assignee", ["assignee", "assigned to", "assignee name"]],
+  ["reporter", ["reporter", "reported by", "reporter name",
+    "creator"]],
+  ["created", ["created", "created date", "date created",
+    "created at"]],
+  ["updated", ["updated", "updated date", "date updated",
+    "last updated", "updated at"]],
+  ["due", ["due date", "due", "due by", "deadline"]],
+  ["resolved", ["resolved", "resolved date", "date resolved",
+    "resolution date", "resolved at"]],
+  ["labels", ["labels", "label"]],
+  ["components", ["components", "component"]],
+  ["sprint", ["sprint", "custom field sprint", "sprints"]],
+  ["story_points", ["story points", "custom field story points",
+    "story point estimate",
+    "custom field story point estimate", "points"]],
+  ["parent", ["parent", "parent key", "custom field parent"]],
+  ["epic_link", ["epic link", "custom field epic link", "epic"]],
+  ["parent_summary", ["parent summary"]],
+  ["time_spent", ["time spent", "timespent",
+    "time spent seconds"]],
+  ["original_estimate", ["original estimate",
+    "timeoriginalestimate", "original time estimate"]],
+  ["remaining_estimate", ["remaining estimate", "timeestimate",
+    "remaining time estimate"]],
+  ["resolution", ["resolution"]],
+  ["fix_versions", ["fix versions", "fix version", "fixversion"]],
+  ["affects_versions", ["affects versions", "affects version",
+    "affected versions"]],
+  ["description", ["description", "issue description"]]];
+var DATE_FIELDS = [["created", "Created"], ["updated", "Updated"],
+  ["due", "Due date"], ["resolved", "Resolved"]];
+var TIME_FIELDS = [["time_spent", "Time Spent"],
+  ["original_estimate", "Original Estimate"],
+  ["remaining_estimate", "Remaining Estimate"]];
+var KEY_PATTERN = /[A-Za-z][A-Za-z0-9]*-[0-9]+/;
+
+// Python str.strip() whitespace set (note: no U+FEFF).
+var PY_WS = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680" +
+  "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008" +
+  "\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+function pyStrip(s) {
+  var a = 0, b = s.length;
+  while (a < b && PY_WS.indexOf(s[a]) !== -1) a++;
+  while (b > a && PY_WS.indexOf(s[b - 1]) !== -1) b--;
+  return s.slice(a, b);
+}
+function pySplitWs(s) {
+  var out = [], cur = "";
+  for (var i = 0; i < s.length; i++) {
+    if (PY_WS.indexOf(s[i]) !== -1) {
+      if (cur) { out.push(cur); cur = ""; }
+    } else cur += s[i];
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function cpArray(s) { return Array.from(s); }
+function cpLen(s) { return Array.from(s).length; }
+function cpSlice(s, n) { return Array.from(s).slice(0, n).join(""); }
+function padRight(s, width) {
+  s = String(s);
+  var missing = width - cpLen(s);
+  return missing > 0 ? s + " ".repeat(missing) : s;
+}
+function padLeft(s, width) {
+  s = String(s);
+  var missing = width - cpLen(s);
+  return missing > 0 ? " ".repeat(missing) + s : s;
+}
+function cmpStr(a, b) {
+  var aa = Array.from(a), bb = Array.from(b);
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var x = aa[i].codePointAt(0), y = bb[i].codePointAt(0);
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return aa.length < bb.length ? -1 :
+    (aa.length > bb.length ? 1 : 0);
+}
+function pyRepr(s) {
+  var quote = "'";
+  if (s.indexOf("'") !== -1 && s.indexOf('"') === -1) quote = '"';
+  var out = quote;
+  for (var ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === "\\") out += "\\\\";
+    else if (ch === quote) out += "\\" + quote;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (/[\p{L}\p{M}\p{N}\p{P}\p{S} ]/u.test(ch)) out += ch;
+    else if (cp < 0x100) {
+      out += "\\x" + cp.toString(16).padStart(2, "0");
+    } else if (cp < 0x10000) {
+      out += "\\u" + cp.toString(16).padStart(4, "0");
+    } else {
+      out += "\\U" + cp.toString(16).padStart(8, "0");
+    }
+  }
+  return out + quote;
+}
+// Exact decimal expansion of a finite double: value is
+// digits * 10^k, with digits an integer string.
+function exactDecimal(x) {
+  var buf = new DataView(new ArrayBuffer(8));
+  buf.setFloat64(0, x);
+  var bits = buf.getBigUint64(0);
+  var neg = (bits >> 63n) !== 0n;
+  var expBits = Number((bits >> 52n) & 0x7ffn);
+  var frac = bits & ((1n << 52n) - 1n);
+  var mant, e;
+  if (expBits === 0) { mant = frac; e = -1074; }
+  else { mant = frac | (1n << 52n); e = expBits - 1075; }
+  if (mant === 0n) return { neg: neg, digits: "0", k: 0 };
+  var digits, k;
+  if (e >= 0) { digits = (mant << BigInt(e)).toString(); k = 0; }
+  else {
+    digits = (mant * (5n ** BigInt(-e))).toString();
+    k = e;
+  }
+  var stripped = digits.replace(/0+$/, "");
+  k += digits.length - stripped.length;
+  digits = stripped || "0";
+  return { neg: neg, digits: digits, k: k };
+}
+// Round a digit string to n significant digits, half even.
+// Returns {digits, exp} for d.ddd * 10^exp form.
+function roundSig(digits, exp, n) {
+  if (digits.length <= n) return { digits: digits, exp: exp };
+  var keep = digits.slice(0, n);
+  var rest = digits.slice(n);
+  var up = false;
+  if (rest[0] > "5") up = true;
+  else if (rest[0] === "5") {
+    if (/[1-9]/.test(rest.slice(1))) up = true;
+    else if (Number(keep[n - 1]) % 2 === 1) up = true;
+  }
+  if (up) {
+    var arr = keep.split("").map(Number);
+    var i = n - 1;
+    while (i >= 0 && arr[i] === 9) { arr[i] = 0; i--; }
+    if (i < 0) return { digits: "1", exp: exp + 1 };
+    arr[i]++;
+    keep = arr.join("");
+  }
+  return { digits: keep.replace(/0+$/, "") || "0", exp: exp };
+}
+function pyG(x) {
+  if (Number.isNaN(x)) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) return (1 / x < 0) ? "-0" : "0";
+  var d = exactDecimal(x);
+  var exp = d.digits.length - 1 + d.k;
+  var r = roundSig(d.digits, exp, 6);
+  var digits = r.digits;
+  exp = r.exp;
+  var sign = d.neg ? "-" : "";
+  if (exp >= -4 && exp < 6) {
+    if (exp >= digits.length - 1) {
+      return sign + digits + "0".repeat(exp - digits.length + 1);
+    }
+    if (exp >= 0) {
+      return sign + digits.slice(0, exp + 1) + "." +
+        digits.slice(exp + 1);
+    }
+    return sign + "0." + "0".repeat(-exp - 1) + digits;
+  }
+  var mant = digits[0] +
+    (digits.length > 1 ? "." + digits.slice(1) : "");
+  var eSign = exp < 0 ? "-" : "+";
+  var eDigits = String(Math.abs(exp)).padStart(2, "0");
+  return sign + mant + "e" + eSign + eDigits;
+}
+function pyFloatStr(x) {
+  // Python str(float) / repr(float).
+  if (Number.isNaN(x)) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  if (x === 0) return (1 / x < 0) ? "-0.0" : "0.0";
+  var s = x.toExponential();
+  var m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  var sign = m[1], digits = m[2] + (m[3] || "");
+  var exp = parseInt(m[4], 10);
+  if (exp >= -4 && exp < 16) {
+    if (exp >= digits.length - 1) {
+      return sign + digits +
+        "0".repeat(exp - digits.length + 1) + ".0";
+    }
+    if (exp >= 0) {
+      return sign + digits.slice(0, exp + 1) + "." +
+        digits.slice(exp + 1);
+    }
+    return sign + "0." + "0".repeat(-exp - 1) + digits;
+  }
+  var mant = digits[0] +
+    (digits.length > 1 ? "." + digits.slice(1) : "");
+  var eSign = exp < 0 ? "-" : "+";
+  return sign + mant + "e" + eSign +
+    String(Math.abs(exp)).padStart(2, "0");
+}
+function pyFixed1(x) {
+  // Python "%.1f": round half even on the exact binary value.
+  if (Number.isNaN(x)) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  var d = exactDecimal(x);
+  // Scale by 10: value * 10 = digits * 10^(k+1).
+  var digits = d.digits, k = d.k + 1, intPart;
+  if (k >= 0) {
+    intPart = digits + "0".repeat(k);
+  } else {
+    var cut = digits.length + k;
+    if (cut < 0) {
+      intPart = "0";
+    } else if (cut === 0) {
+      // Scaled value is 0.digits; a tie at exactly 0.5 rounds
+      // to even, which is 0.
+      intPart = (digits[0] > "5" ||
+        (digits[0] === "5" && /[1-9]/.test(digits.slice(1))))
+        ? "1" : "0";
+    } else {
+      var keep = digits.slice(0, cut);
+      var rest = digits.slice(cut);
+      var up = rest[0] > "5" ||
+        (rest[0] === "5" &&
+          (/[1-9]/.test(rest.slice(1)) ||
+            Number(keep[keep.length - 1]) % 2 === 1));
+      if (up) keep = (BigInt(keep) + 1n).toString();
+      intPart = keep;
+    }
+  }
+  intPart = intPart.padStart(2, "0");
+  return (d.neg ? "-" : "") + intPart.slice(0, -1) + "." +
+    intPart.slice(-1);
+}
+function PyFloat(v) { this.v = v; }
+
+// Civil date conversions (Howard Hinnant's algorithms).
+function daysFromCivil(y, m, d) {
+  y -= m <= 2 ? 1 : 0;
+  var era = Math.floor(y / 400);
+  var yoe = y - era * 400;
+  var mp = (m + 9) % 12;
+  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) -
+    Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function civilFromDays(z) {
+  z += 719468;
+  var era = Math.floor(z / 146097);
+  var doe = z - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) +
+    Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) -
+    Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var m = mp < 10 ? mp + 3 : mp - 9;
+  return [y + (m <= 2 ? 1 : 0), m, d];
+}
+function isLeap(y) {
+  return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+}
+function daysInMonth(y, m) {
+  return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30,
+    31, 30, 31][m - 1];
+}
+function validDate(y, m, d) {
+  return y >= 1 && y <= 9999 && m >= 1 && m <= 12 &&
+    d >= 1 && d <= daysInMonth(y, m);
+}
+function makeDT(y, m, d, hh, mm, ss, micro, offMicro) {
+  var days = daysFromCivil(y, m, d);
+  var wall = (BigInt(days) * 86400n + BigInt(hh * 3600 +
+    mm * 60 + ss)) * 1000000n + BigInt(micro);
+  return { micro: wall - offMicro, off: offMicro };
+}
+function dtParts(dt) {
+  var wall = dt.micro + dt.off;
+  var dayMicro = 86400000000n;
+  var days = wall / dayMicro;
+  var rem = wall % dayMicro;
+  if (rem < 0n) { days -= 1n; rem += dayMicro; }
+  var civil = civilFromDays(Number(days));
+  var secs = Number(rem / 1000000n);
+  return {
+    y: civil[0], m: civil[1], d: civil[2],
+    hh: Math.floor(secs / 3600),
+    mm: Math.floor(secs % 3600 / 60), ss: secs % 60
+  };
+}
+function p2(n) { return String(n).padStart(2, "0"); }
+function fmtDate(dt) {
+  var p = dtParts(dt);
+  return String(p.y).padStart(4, "0") + "-" + p2(p.m) + "-" +
+    p2(p.d);
+}
+function fmtDateTime(dt) {
+  var p = dtParts(dt);
+  return String(p.y).padStart(4, "0") + "-" + p2(p.m) + "-" +
+    p2(p.d) + " " + p2(p.hh) + ":" + p2(p.mm);
+}
+function fmtDateTimeSec(dt) {
+  var p = dtParts(dt);
+  return String(p.y).padStart(4, "0") + "-" + p2(p.m) + "-" +
+    p2(p.d) + "T" + p2(p.hh) + ":" + p2(p.mm) + ":" + p2(p.ss);
+}
+function daysDiff(a, b) {
+  // Python timedelta.days: floor division.
+  var diff = a.micro - b.micro;
+  var dayMicro = 86400000000n;
+  var q = diff / dayMicro;
+  if (diff % dayMicro !== 0n && diff < 0n) q -= 1n;
+  return Number(q);
+}
+function isoWeeksInYear(y) {
+  var jan1 = daysFromCivil(y, 1, 1);
+  // 1970-01-01 was a Thursday; dow 0=Sunday.
+  var dow = ((jan1 % 7) + 7 + 4) % 7;
+  if (dow === 4) return 53;
+  if (dow === 3 && isLeap(y)) return 53;
+  return 52;
+}
+function parseIso(s) {
+  var y, mo, da, rest;
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s) ||
+    /^(\d{4})(\d{2})(\d{2})/.exec(s);
+  if (m) {
+    y = Number(m[1]); mo = Number(m[2]); da = Number(m[3]);
+    if (!validDate(y, mo, da)) return null;
+    rest = s.slice(m[0].length);
+  } else {
+    m = /^(\d{4})-W(\d{2})(?:-(\d))?/.exec(s) ||
+      /^(\d{4})W(\d{2})(\d)?/.exec(s);
+    if (!m) return null;
+    y = Number(m[1]);
+    var week = Number(m[2]);
+    var weekday = m[3] === undefined ? 1 : Number(m[3]);
+    if (y < 1 || y > 9999 || week < 1 ||
+        week > isoWeeksInYear(y) ||
+        weekday < 1 || weekday > 7) return null;
+    var jan4 = daysFromCivil(y, 1, 4);
+    var dow4 = ((jan4 % 7) + 7 + 3) % 7; // 0=Monday
+    var monday = jan4 - dow4;
+    var days = monday + (week - 1) * 7 + (weekday - 1);
+    var civil = civilFromDays(days);
+    y = civil[0]; mo = civil[1]; da = civil[2];
+    if (y < 1 || y > 9999) return null;
+    rest = s.slice(m[0].length);
+  }
+  if (rest === "") {
+    return makeDT(y, mo, da, 0, 0, 0, 0, 0n);
+  }
+  // One separator character, then the time.
+  rest = rest.slice(1);
+  var tm = /^(\d{2})(?::(\d{2})(?::(\d{2}))?|(\d{2})(\d{2})?)?/
+    .exec(rest);
+  if (!tm) return null;
+  var hh = Number(tm[1]);
+  var mm = tm[2] !== undefined ? Number(tm[2]) :
+    (tm[4] !== undefined ? Number(tm[4]) : 0);
+  var ss = tm[3] !== undefined ? Number(tm[3]) :
+    (tm[5] !== undefined ? Number(tm[5]) : 0);
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  rest = rest.slice(tm[0].length);
+  var micro = 0;
+  var fm = /^[.,](\d+)/.exec(rest);
+  if (fm) {
+    micro = Number((fm[1] + "000000").slice(0, 6));
+    rest = rest.slice(fm[0].length);
+  }
+  var offMicro = 0n;
+  if (rest !== "") {
+    var om = /^([+-])(\d{2})(?::(\d{2})(?::(\d{2}))?|(\d{2})(\d{2})?)?/
+      .exec(rest);
+    if (!om) return null;
+    var oh = Number(om[2]);
+    var omm = om[3] !== undefined ? Number(om[3]) :
+      (om[5] !== undefined ? Number(om[5]) : 0);
+    var oss = om[4] !== undefined ? Number(om[4]) :
+      (om[6] !== undefined ? Number(om[6]) : 0);
+    rest = rest.slice(om[0].length);
+    var omicro = 0;
+    var ofm = /^[.,](\d+)/.exec(rest);
+    if (ofm) {
+      omicro = Number((ofm[1] + "000000").slice(0, 6));
+      rest = rest.slice(ofm[0].length);
+    }
+    if (rest !== "") return null;
+    offMicro = (BigInt(oh * 3600 + omm * 60 + oss) * 1000000n +
+      BigInt(omicro));
+    if (om[1] === "-") offMicro = -offMicro;
+    if (offMicro >= 86400000000n ||
+        offMicro <= -86400000000n) return null;
+  }
+  return makeDT(y, mo, da, hh, mm, ss, micro, offMicro);
+}
+var MONTH_ABBR = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5,
+  jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function parseStrptime(s, fmt) {
+  var pattern = "^", fields = [];
+  for (var i = 0; i < fmt.length; i++) {
+    var c = fmt[i];
+    if (c === "%") {
+      var t = fmt[++i];
+      fields.push(t);
+      if (t === "Y") pattern += "(\\d{4})";
+      else if (t === "y") pattern += "(\\d{2})";
+      else if (t === "b") {
+        pattern += "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|" +
+          "nov|dec)";
+      } else if (t === "p") pattern += "(am|pm)";
+      else pattern += "(\\d{1,2})";
+    } else if (c === " ") {
+      pattern += "\\s+";
+    } else {
+      pattern += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  var m = new RegExp(pattern + "$", "i").exec(s);
+  if (!m) return null;
+  var y = 1900, mo = 1, da = 1, hh = 0, mm = 0, ss = 0;
+  var ampm = null, hour12 = null;
+  for (var j = 0; j < fields.length; j++) {
+    var v = m[j + 1];
+    switch (fields[j]) {
+      case "Y": y = Number(v); break;
+      case "y": {
+        var yy = Number(v);
+        y = yy >= 69 ? 1900 + yy : 2000 + yy;
+        break;
+      }
+      case "m": mo = Number(v); break;
+      case "d": da = Number(v); break;
+      case "H": hh = Number(v); break;
+      case "I": hour12 = Number(v); break;
+      case "M": mm = Number(v); break;
+      case "S": ss = Number(v); break;
+      case "b": mo = MONTH_ABBR[v.toLowerCase()]; break;
+      case "p": ampm = v.toLowerCase(); break;
+    }
+  }
+  if (hour12 !== null) {
+    if (hour12 < 1 || hour12 > 12) return null;
+    hh = hour12 % 12;
+    if (ampm === "pm") hh += 12;
+  }
+  if (!validDate(y, mo, da) || hh > 23 || mm > 59 || ss > 59) {
+    return null;
+  }
+  return makeDT(y, mo, da, hh, mm, ss, 0, 0n);
+}
+function parseTimestamp(text) {
+  if (text === null || text === undefined) return null;
+  text = pyStrip(text);
+  if (!text) return null;
+  var candidate = text;
+  if (candidate.endsWith("Z") || candidate.endsWith("z")) {
+    candidate = candidate.slice(0, -1) + "+00:00";
+  }
+  var parsed = parseIso(candidate);
+  if (parsed !== null) return parsed;
+  for (var i = 0; i < TIMESTAMP_FORMATS.length; i++) {
+    parsed = parseStrptime(candidate, TIMESTAMP_FORMATS[i]);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+var ND_RANGES = [[0x660, 0x669], [0x6f0, 0x6f9], [0x7c0, 0x7c9],
+  [0x966, 0x96f], [0x9e6, 0x9ef], [0xa66, 0xa6f],
+  [0xae6, 0xaef], [0xb66, 0xb6f], [0xbe6, 0xbef],
+  [0xc66, 0xc6f], [0xce6, 0xcef], [0xd66, 0xd6f],
+  [0xde6, 0xdef], [0xe50, 0xe59], [0xed0, 0xed9],
+  [0xf20, 0xf29], [0x1040, 0x1049], [0x1090, 0x1099],
+  [0x17e0, 0x17e9], [0x1810, 0x1819], [0x1946, 0x194f],
+  [0x19d0, 0x19d9], [0x1a80, 0x1a89], [0x1a90, 0x1a99],
+  [0x1b50, 0x1b59], [0x1bb0, 0x1bb9], [0x1c40, 0x1c49],
+  [0x1c50, 0x1c59], [0xa620, 0xa629], [0xa8d0, 0xa8d9],
+  [0xa900, 0xa909], [0xa9d0, 0xa9d9], [0xa9f0, 0xa9f9],
+  [0xaa50, 0xaa59], [0xabf0, 0xabf9], [0xff10, 0xff19]];
+function asciiDigits(s) {
+  var out = "";
+  for (var ch of s) {
+    var cp = ch.codePointAt(0);
+    var done = false;
+    for (var r of ND_RANGES) {
+      if (cp >= r[0] && cp <= r[1]) {
+        out += String(cp - r[0]);
+        done = true;
+        break;
+      }
+    }
+    if (!done) out += ch;
+  }
+  return out;
+}
+function parseNumber(text) {
+  if (text === null || text === undefined) return [null, true];
+  var cleaned = asciiDigits(pyStrip(text).replace(/,/g, ""));
+  if (!cleaned) return [null, true];
+  var low = cleaned.toLowerCase();
+  var sign = 1, body = low;
+  if (body[0] === "+" || body[0] === "-") {
+    if (body[0] === "-") sign = -1;
+    body = body.slice(1);
+  }
+  if (body === "inf" || body === "infinity") {
+    return [sign * Infinity, true];
+  }
+  if (body === "nan") return [NaN, true];
+  var re = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
+  if (!re.test(cleaned)) return [null, false];
+  return [Number(cleaned.replace(/_/g, "")), true];
+}
+function parseTimeSeconds(text) {
+  if (text === null || text === undefined) return [null, true];
+  var cleaned = pyStrip(text).toLowerCase();
+  if (!cleaned) return [null, true];
+  var r = parseNumber(cleaned);
+  if (r[1]) return [r[0], true];
+  var ascii = asciiDigits(cleaned);
+  if (/^(\d+(?:\.\d+)?\s*[wdhms]\s*)+$/.test(ascii)) {
+    var factors = { w: 5 * 8 * 3600.0, d: 8 * 3600.0,
+      h: 3600.0, m: 60.0, s: 1.0 };
+    var total = 0.0;
+    var re = /(\d+(?:\.\d+)?)\s*(w|d|h|m|s)\b/g, part;
+    while ((part = re.exec(ascii)) !== null) {
+      total += Number(part[1]) * factors[part[2]];
+    }
+    return [total, true];
+  }
+  return [null, false];
+}
+function formatHours(seconds) {
+  var hours = seconds / 3600.0;
+  if (Number.isInteger(hours)) {
+    return BigInt(hours).toString() + "h";
+  }
+  return pyFixed1(hours) + "h";
+}
+function normalizeHeader(name) {
+  var cleaned = pyStrip(name).toLowerCase().replace(/^\ufeff+/, "");
+  cleaned = cleaned.replace(/[_\-()]/g, " ");
+  return pySplitWs(cleaned).join(" ");
+}
+function normalizeSummary(text) {
+  if (text === null || text === undefined) return "";
+  var out = "";
+  for (var ch of pyStrip(text).toLowerCase()) {
+    if (/[\p{L}\p{Nd}\p{Nl}\p{No}]/u.test(ch)) out += ch;
+  }
+  return out;
+}
+function isPlaceholderSummary(text) {
+  return PLACEHOLDER_SUMMARIES.indexOf(
+    normalizeSummary(text)) !== -1;
+}
+function classifyStatus(text) {
+  if (text === null || text === undefined) return "missing";
+  var cleaned = pySplitWs(pyStrip(text).toLowerCase()
+    .replace(/-/g, " ").replace(/_/g, " ")).join(" ");
+  if (!cleaned) return "missing";
+  for (var w of DONE_WORDS) {
+    if (cleaned.indexOf(w) !== -1) return "done";
+  }
+  for (var o of OPEN_WORDS) {
+    if (cleaned.indexOf(o) !== -1) return "open";
+  }
+  return "unknown";
+}
+function normalizePriority(text) {
+  if (text === null || text === undefined) return "";
+  return pySplitWs(pyStrip(text).toLowerCase()).join(" ");
+}
+function normalizeType(text) {
+  if (text === null || text === undefined) return "";
+  var out = "";
+  for (var ch of pyStrip(text).toLowerCase()) {
+    if (/[\p{L}\p{Nd}\p{Nl}\p{No}]/u.test(ch)) out += ch;
+  }
+  return out;
+}
+function hasResolution(text) {
+  if (text === null || text === undefined) return false;
+  return NO_RESOLUTION.indexOf(
+    pyStrip(text).toLowerCase()) === -1;
+}
+function personIsMissing(text) {
+  if (text === null || text === undefined) return true;
+  return NO_PERSON.indexOf(pyStrip(text).toLowerCase()) !== -1;
+}
+function extractIssueKey(text) {
+  if (!text) return "";
+  var m = KEY_PATTERN.exec(pyStrip(text));
+  return m ? m[0].toUpperCase() : "";
+}
+function parseSprintCell(text) {
+  var cleaned = pyStrip(text);
+  if (!cleaned) return null;
+  if (cleaned.indexOf("name=") !== -1 ||
+      cleaned.startsWith("[")) {
+    var nameMatch = /name=([^,\]]+)/.exec(cleaned);
+    var stateMatch = /state=([^,\]]+)/.exec(cleaned);
+    return {
+      name: nameMatch ? pyStrip(nameMatch[1]) : cleaned,
+      state: stateMatch ?
+        pyStrip(stateMatch[1]).toLowerCase() : null
+    };
+  }
+  return { name: cleaned, state: null };
+}
+function splitListCell(field, text) {
+  if (text === null || text === undefined) return [];
+  var parts = field === "labels" ? text.split(/[;,]/) :
+    text.split(/;/);
+  var out = [];
+  for (var p of parts) {
+    var v = pyStrip(p);
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+// CSV reader matching Python csv.reader defaults: a quote only
+// opens a quoted field at the start of a field, doubled quotes
+// escape, characters after a closing quote append literally,
+// and CR, LF, and CRLF all end a row. A blank line is an
+// empty row.
+function parseCsvRows(text) {
+  var rows = [], row = [], field = "";
+  var state = "start"; // start, field, quotes, quoteEnd
+  var rowStarted = false;
+  function endField() {
+    row.push(field);
+    field = "";
+    state = "start";
+  }
+  function endRow() {
+    if (!rowStarted && row.length === 0 && field === "" &&
+        state === "start") {
+      rows.push([]);
+    } else {
+      endField();
+      rows.push(row);
+    }
+    row = [];
+    rowStarted = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i];
+    if (state === "quotes") {
+      if (c === '"') state = "quoteEnd";
+      else field += c;
+      continue;
+    }
+    if (c === "\r" || c === "\n") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      endRow();
+      continue;
+    }
+    rowStarted = true;
+    if (state === "start") {
+      if (c === '"') state = "quotes";
+      else if (c === ",") endField();
+      else { field += c; state = "field"; }
+    } else if (state === "field") {
+      if (c === ",") endField();
+      else field += c;
+    } else { // quoteEnd
+      if (c === '"') { field += '"'; state = "quotes"; }
+      else if (c === ",") endField();
+      else { field += c; state = "field"; }
+    }
+  }
+  if (rowStarted || row.length > 0 || field !== "" ||
+      state !== "start") {
+    endField();
+    rows.push(row);
+  }
+  return rows;
+}
+function Finding(issue, code, severity, message, line) {
+  return { issue: issue, code: code, severity: severity,
+    message: message, line: line === undefined ? null : line };
+}
+function parseIssues(text, asOf) {
+  var rows = parseCsvRows(text);
+  var findings = [], issues = [];
+  if (rows.length === 0) {
+    throw new Error("<text> is empty, no header row found");
+  }
+  var header = rows[0];
+  var normalized = header.map(normalizeHeader);
+  var columns = {};
+  for (var fh of FIELD_HEADERS) {
+    var indexes = [];
+    for (var spelling of fh[1]) {
+      normalized.forEach(function (name, index) {
+        if (name === spelling) indexes.push(index);
+      });
+    }
+    if (indexes.length) {
+      columns[fh[0]] = Array.from(new Set(indexes))
+        .sort(function (a, b) { return a - b; });
+    }
+  }
+  if (!("key" in columns) && !("summary" in columns)) {
+    throw new Error("<text> has no Issue key or Summary " +
+      "column, so it does not look like a Jira issues export " +
+      "(header is: " +
+      header.map(function (n) { return pyStrip(n); }).join(", ") +
+      ")");
+  }
+  function cell(row, field) {
+    var idxs = columns[field] || [];
+    for (var idx of idxs) {
+      var value = pyStrip(row[idx]);
+      if (value) return value;
+    }
+    return "";
+  }
+  function listCell(row, field) {
+    var values = [];
+    for (var idx of (columns[field] || [])) {
+      values = values.concat(splitListCell(field, row[idx]));
+    }
+    return values;
+  }
+  var seenKeys = new Set();
+  for (var r = 1; r < rows.length; r++) {
+    var row = rows[r];
+    var lineNumber = r + 1;
+    if (row.length === 0 ||
+        row.every(function (v) { return pyStrip(v) === ""; })) {
+      continue;
+    }
+    if (row.length !== header.length) {
+      findings.push(Finding("row " + lineNumber,
+        "malformed-row", "error",
+        "row has " + row.length + " fields but the header " +
+        "has " + header.length + ", so the row was skipped",
+        lineNumber));
+      continue;
+    }
+    var rawKey = cell(row, "key");
+    var issueKey = rawKey || "row " + lineNumber;
+    if ("key" in columns && !rawKey) {
+      findings.push(Finding(issueKey, "empty-issue-key",
+        "error", "row has no issue key, so the issue is " +
+        "reported by its row number", lineNumber));
+    } else if (rawKey) {
+      var folded = rawKey.toUpperCase();
+      if (seenKeys.has(folded)) {
+        findings.push(Finding(issueKey, "duplicate-issue-key",
+          "error", "issue key appears more than once in the " +
+          "export, so the issue was exported twice",
+          lineNumber));
+      } else {
+        seenKeys.add(folded);
+      }
+    }
+    var statusRaw = cell(row, "status");
+    var statusClass = "status" in columns ?
+      classifyStatus(statusRaw) : "unknown";
+    if ("status" in columns && statusClass === "missing") {
+      findings.push(Finding(issueKey, "missing-status",
+        "error", "issue has no status, so it sits outside " +
+        "every workflow column", lineNumber));
+    } else if ("status" in columns &&
+        statusClass === "unknown") {
+      findings.push(Finding(issueKey, "unknown-status",
+        "warning", "status " + pyRepr(statusRaw) +
+        " does not read as open or done, so the " +
+        "status-dependent checks were skipped for this issue",
+        lineNumber));
+    }
+    var priorityRaw = cell(row, "priority");
+    var priority = normalizePriority(priorityRaw);
+    if ("priority" in columns && priority &&
+        VALID_PRIORITIES.indexOf(priority) === -1) {
+      findings.push(Finding(issueKey, "unknown-priority",
+        "warning", "priority " + pyRepr(priorityRaw) +
+        " is not one of Highest, High, Medium, Low, or " +
+        "Lowest, so priority filters and reports will miss it",
+        lineNumber));
+    }
+    var storyPoints = null;
+    var storyPointsRaw = cell(row, "story_points");
+    if ("story_points" in columns && storyPointsRaw) {
+      var sp = parseNumber(storyPointsRaw);
+      if (!sp[1]) {
+        findings.push(Finding(issueKey,
+          "invalid-story-points", "error",
+          "story points " + pyRepr(storyPointsRaw) +
+          " is not a number, so velocity reports will drop " +
+          "or misread it", lineNumber));
+      } else if (sp[0] < 0) {
+        findings.push(Finding(issueKey,
+          "negative-story-points", "error",
+          "story points is " + pyG(sp[0]) + ", and negative " +
+          "points corrupt every velocity and burndown total",
+          lineNumber));
+        storyPoints = sp[0];
+      } else {
+        storyPoints = sp[0];
+      }
+    }
+    var times = {};
+    for (var tf of TIME_FIELDS) {
+      times[tf[0]] = null;
+      if (!(tf[0] in columns)) continue;
+      var rawTime = cell(row, tf[0]);
+      if (!rawTime) continue;
+      var tv = parseTimeSeconds(rawTime);
+      if (!tv[1] || tv[0] < 0) {
+        findings.push(Finding(issueKey, "invalid-time-value",
+          "warning", tf[1] + " " + pyRepr(rawTime) +
+          " is not a readable time value (seconds, or a " +
+          "duration like 2h 30m)", lineNumber));
+      } else {
+        times[tf[0]] = tv[0];
+      }
+    }
+    var labels = listCell(row, "labels");
+    var sprints = [];
+    for (var sv of listCell(row, "sprint")) {
+      var parsedSprint = parseSprintCell(sv);
+      if (parsedSprint !== null) sprints.push(parsedSprint);
+    }
+    var record = {
+      key: issueKey,
+      raw_key: rawKey,
+      issue_id: cell(row, "issue_id"),
+      summary: cell(row, "summary"),
+      has_summary_column: "summary" in columns,
+      type_raw: cell(row, "type"),
+      type: normalizeType(cell(row, "type")),
+      status_raw: statusRaw,
+      status_class: statusClass,
+      has_status_column: "status" in columns,
+      priority: priority,
+      has_priority_column: "priority" in columns,
+      assignee: cell(row, "assignee"),
+      has_assignee_column: "assignee" in columns,
+      reporter: cell(row, "reporter"),
+      has_reporter_column: "reporter" in columns,
+      labels: labels,
+      components: listCell(row, "components"),
+      sprints: sprints,
+      has_sprint_column: "sprint" in columns,
+      story_points: storyPoints,
+      has_story_points_column: "story_points" in columns,
+      parent_raw: cell(row, "parent"),
+      epic_link_raw: cell(row, "epic_link"),
+      parent_key: extractIssueKey(cell(row, "parent")),
+      epic_key: extractIssueKey(cell(row, "epic_link")),
+      parent_summary: cell(row, "parent_summary"),
+      has_parent_column: ("parent" in columns) ||
+        ("epic_link" in columns) ||
+        ("parent_summary" in columns),
+      time_spent: times.time_spent,
+      original_estimate: times.original_estimate,
+      remaining_estimate: times.remaining_estimate,
+      has_time_spent_column: "time_spent" in columns,
+      has_original_estimate_column:
+        "original_estimate" in columns,
+      has_remaining_estimate_column:
+        "remaining_estimate" in columns,
+      resolution: cell(row, "resolution"),
+      has_resolution_column: "resolution" in columns,
+      fix_versions: listCell(row, "fix_versions"),
+      affects_versions: listCell(row, "affects_versions"),
+      description: cell(row, "description"),
+      has_description_column: "description" in columns,
+      has_due_column: "due" in columns,
+      has_resolved_column: "resolved" in columns,
+      created: null, updated: null, due: null, resolved: null,
+      created_blank: false, updated_blank: false,
+      due_blank: false, resolved_blank: false,
+      has_created_column: "created" in columns,
+      has_updated_column: "updated" in columns,
+      line: lineNumber
+    };
+    for (var df of DATE_FIELDS) {
+      if (!(df[0] in columns)) continue;
+      var rawDate = cell(row, df[0]);
+      if (!rawDate) {
+        record[df[0] + "_blank"] = true;
+        continue;
+      }
+      var parsed = parseTimestamp(rawDate);
+      if (parsed === null) {
+        findings.push(Finding(issueKey, "invalid-date",
+          "error", df[1] + " " + pyRepr(rawDate) +
+          " is not a readable date", lineNumber));
+      } else {
+        record[df[0]] = parsed;
+        if (parsed.micro > asOf.micro && df[0] !== "due") {
+          findings.push(Finding(issueKey, "future-date",
+            "error", df[1] + " " + fmtDateTime(parsed) +
+            " is after the as-of date " + fmtDateTime(asOf),
+            lineNumber));
+        }
+      }
+    }
+    issues.push(record);
+  }
+  return [issues, findings];
+}
+function audit(issues, asOf, opts) {
+  var staleDays = opts.stale_days;
+  var findings = [];
+  function add(issue, code, severity, message) {
+    findings.push(Finding(issue.key, code, severity, message,
+      issue.line));
+  }
+  for (var issue of issues) {
+    var statusClass = issue.status_class;
+    var isOpen = statusClass === "open";
+    var isDone = statusClass === "done";
+    var created = issue.created;
+    var resolved = issue.resolved;
+    var resolutionSet = hasResolution(issue.resolution);
+    if (isDone && issue.has_resolution_column &&
+        !resolutionSet) {
+      add(issue, "done-no-resolution", "error",
+        "issue is " + issue.status_raw + " with no " +
+        "resolution, so reports cannot tell fixed from " +
+        "wont-fix");
+    }
+    if (isDone && issue.has_resolved_column &&
+        resolved === null && issue.resolved_blank) {
+      add(issue, "done-no-resolved-date", "error",
+        "issue is " + issue.status_raw + " with no resolved " +
+        "date, so cycle time cannot be measured");
+    }
+    if (isOpen && resolutionSet) {
+      add(issue, "open-with-resolution", "error",
+        "issue is " + issue.status_raw + " but carries " +
+        "resolution " + pyRepr(issue.resolution) +
+        ", so done reports and open reports both claim it");
+    }
+    if (isOpen && resolved !== null) {
+      add(issue, "reopened-smell", "warning",
+        "issue is " + issue.status_raw + " but carries a " +
+        "resolved date of " + fmtDate(resolved) +
+        ", so it was resolved once and reopened, or the " +
+        "date was never cleared");
+    }
+    if (created !== null && resolved !== null &&
+        resolved.micro < created.micro) {
+      add(issue, "resolved-before-created", "error",
+        "resolved date " + fmtDateTime(resolved) +
+        " is before the created date " + fmtDateTime(created));
+    }
+    if (created !== null && issue.updated !== null &&
+        issue.updated.micro < created.micro) {
+      add(issue, "updated-before-created", "error",
+        "updated date " + fmtDateTime(issue.updated) +
+        " is before the created date " + fmtDateTime(created));
+    }
+    if (created !== null && issue.due !== null &&
+        issue.due.micro < created.micro) {
+      add(issue, "due-before-created", "warning",
+        "due date " + fmtDate(issue.due) +
+        " is before the created date " + fmtDate(created) +
+        ", so the issue was overdue the day it was filed");
+    }
+    if (issue.has_created_column && issue.created_blank) {
+      add(issue, "missing-created-date", "warning",
+        "issue has no created date, so its age cannot be " +
+        "judged");
+    }
+    if (isOpen && issue.due !== null &&
+        issue.due.micro < asOf.micro) {
+      add(issue, "overdue-open", "error",
+        "issue was due " + fmtDate(issue.due) +
+        " and is still " + issue.status_raw);
+    }
+    if (isOpen) {
+      var lastTouch = issue.updated || created;
+      if (lastTouch !== null) {
+        var silentDays = daysDiff(asOf, lastTouch);
+        if (silentDays >= staleDays) {
+          add(issue, "stale-open", "warning",
+            "open issue has not been updated since " +
+            fmtDate(lastTouch) + ", at least " + staleDays +
+            " days before the audit date");
+        }
+      }
+      if (issue.has_priority_column && !issue.priority) {
+        add(issue, "missing-priority", "warning",
+          "open issue has no priority, so priority-ordered " +
+          "backlogs bury it");
+      }
+      if (issue.has_assignee_column &&
+          personIsMissing(issue.assignee)) {
+        if (HIGH_PRIORITIES.indexOf(issue.priority) !== -1) {
+          add(issue, "unassigned-high-priority", "error",
+            (issue.priority === "highest" ? "Highest" :
+              "High") + " priority issue is " +
+            issue.status_raw + " with no assignee, so the " +
+            "most urgent work has no owner");
+        } else {
+          add(issue, "missing-assignee", "warning",
+            "open issue has no assignee, so nobody owns the " +
+            "next step");
+        }
+      }
+      if (issue.has_reporter_column &&
+          personIsMissing(issue.reporter)) {
+        add(issue, "missing-reporter", "warning",
+          "open issue has no reporter, so nobody can " +
+          "confirm the fix");
+      }
+      if (issue.has_due_column && issue.due_blank &&
+          issue.type !== "epic") {
+        add(issue, "missing-due-date", "warning",
+          "open issue has no due date, so nothing forces a " +
+          "decision on it");
+      }
+    }
+    if (issue.has_story_points_column) {
+      var points = issue.story_points;
+      var pointable = ["story", "userstory", "task"]
+        .indexOf(issue.type) !== -1;
+      if (isOpen && pointable && points === null) {
+        add(issue, "missing-story-points", "warning",
+          "open " + (issue.type_raw || "issue") +
+          " has no story points, so sprint capacity " +
+          "planning skips it");
+      } else if (points !== null && points === 0 && isOpen &&
+          pointable) {
+        add(issue, "zero-story-points", "warning",
+          "open " + (issue.type_raw || "issue") +
+          " has 0 story points, which reads as free work " +
+          "in velocity reports");
+      }
+    }
+    // NaN is truthy in Python, falsy in JS: test explicitly.
+    if (issue.time_spent !== null && issue.time_spent !== 0 &&
+        issue.has_original_estimate_column &&
+        (issue.original_estimate === null ||
+          issue.original_estimate === 0)) {
+      add(issue, "time-spent-no-estimate", "warning",
+        formatHours(issue.time_spent) +
+        " logged with no original estimate, so estimate " +
+        "accuracy cannot be judged");
+    }
+    if (isDone && issue.remaining_estimate !== null &&
+        issue.remaining_estimate !== 0) {
+      add(issue, "remaining-estimate-on-done", "warning",
+        "issue is " + issue.status_raw + " but still " +
+        "carries " + formatHours(issue.remaining_estimate) +
+        " of remaining estimate, which inflates " +
+        "remaining-work reports");
+    }
+    if (issue.has_summary_column &&
+        isPlaceholderSummary(issue.summary)) {
+      var detail = pyStrip(issue.summary) === "" ?
+        "issue has an empty summary" :
+        "issue summary " + pyRepr(issue.summary) +
+        " is a bare placeholder";
+      add(issue, "empty-summary", "error",
+        detail + ", so the issue cannot be searched or " +
+        "triaged by summary");
+    }
+    if (issue.has_description_column &&
+        pyStrip(issue.description) === "") {
+      add(issue, "empty-description", "warning",
+        "issue has no description, so whoever picks it up " +
+        "starts from the summary alone");
+    }
+    if (issue.type === "subtask" && issue.has_parent_column &&
+        pyStrip(issue.parent_raw) === "" &&
+        pyStrip(issue.epic_link_raw) === "") {
+      add(issue, "subtask-no-parent", "error",
+        "subtask has no parent, so it rolls up into " +
+        "nothing and parent progress reports miss it");
+    }
+    var labelCounts = new Map();
+    for (var label of issue.labels) {
+      var loweredLabel = label.toLowerCase();
+      labelCounts.set(loweredLabel,
+        (labelCounts.get(loweredLabel) || 0) + 1);
+    }
+    var sortedLabels = Array.from(labelCounts.keys())
+      .sort(cmpStr);
+    for (var sl of sortedLabels) {
+      if (labelCounts.get(sl) > 1) {
+        add(issue, "duplicate-label", "warning",
+          "label " + pyRepr(sl) + " appears " +
+          labelCounts.get(sl) + " times on this issue " +
+          "across the repeated Labels columns");
+      }
+    }
+    for (var sprint of issue.sprints) {
+      if (isOpen && sprint.state === "closed") {
+        add(issue, "open-in-closed-sprint", "warning",
+          "open issue still sits in closed sprint " +
+          pyRepr(sprint.name) + ", so it fell out of the " +
+          "sprint without being replanned");
+      }
+      if (isDone && sprint.state === "active") {
+        add(issue, "done-in-active-sprint", "warning",
+          "issue is " + issue.status_raw + " but still " +
+          "sits in active sprint " + pyRepr(sprint.name) +
+          ", which distorts the sprint report");
+      }
+    }
+    if (isDone && issue.sprints.length > 0 &&
+        resolved !== null &&
+        daysDiff(asOf, resolved) >= OLD_DONE_SPRINT_DAYS) {
+      add(issue, "stale-sprint-on-done", "warning",
+        "issue was resolved " + fmtDate(resolved) +
+        ", at least " + OLD_DONE_SPRINT_DAYS +
+        " days ago, but still carries sprint " +
+        pyRepr(issue.sprints[0].name) + " in the export");
+    }
+  }
+  var firstBySummary = new Map();
+  for (var dupIssue of issues) {
+    if (dupIssue.status_class !== "open") continue;
+    var normalized = normalizeSummary(dupIssue.summary);
+    if (!normalized ||
+        PLACEHOLDER_SUMMARIES.indexOf(normalized) !== -1) {
+      continue;
+    }
+    var original = firstBySummary.get(normalized);
+    if (original === undefined) {
+      firstBySummary.set(normalized, dupIssue);
+    } else {
+      findings.push(Finding(dupIssue.key,
+        "duplicate-summary-open", "warning",
+        "open issue duplicates the summary of " +
+        original.key + " (" + pyRepr(dupIssue.summary) +
+        "), so the backlog carries the same work twice",
+        dupIssue.line));
+    }
+  }
+  if (issues.some(function (i) {
+      return i.has_parent_column;
+    })) {
+    var childParentKeys = new Set();
+    var childParentSummaries = new Set();
+    for (var child of issues) {
+      if (child.parent_key) childParentKeys.add(child.parent_key);
+      if (child.epic_key) childParentKeys.add(child.epic_key);
+      if (pyStrip(child.parent_summary) !== "") {
+        childParentSummaries.add(
+          normalizeSummary(child.parent_summary));
+      }
+    }
+    for (var epic of issues) {
+      if (epic.type !== "epic") continue;
+      var epicKey = epic.raw_key.toUpperCase();
+      if (epicKey && childParentKeys.has(epicKey)) continue;
+      if (childParentSummaries.has(
+          normalizeSummary(epic.summary))) continue;
+      findings.push(Finding(epic.key, "epic-no-children",
+        "warning", "epic has no child issues in this " +
+        "export, so it is either empty or its children " +
+        "were exported separately", epic.line));
+    }
+  }
+  var spellings = new Map();
+  for (var labelIssue of issues) {
+    for (var uniqLabel of new Set(labelIssue.labels)) {
+      var low = uniqLabel.toLowerCase();
+      if (!spellings.has(low)) spellings.set(low, new Map());
+      var counter = spellings.get(low);
+      counter.set(uniqLabel, (counter.get(uniqLabel) || 0) + 1);
+    }
+  }
+  var majority = new Map();
+  for (var entry of spellings) {
+    if (entry[1].size > 1) {
+      var sortedSpellings = Array.from(entry[1].entries())
+        .sort(function (a, b) {
+          return b[1] - a[1] || cmpStr(a[0], b[0]);
+        });
+      majority.set(entry[0], sortedSpellings[0][0]);
+    }
+  }
+  for (var variantIssue of issues) {
+    var flagged = new Set();
+    for (var vLabel of variantIssue.labels) {
+      var vLow = vLabel.toLowerCase();
+      if (majority.has(vLow) &&
+          vLabel !== majority.get(vLow) &&
+          !flagged.has(vLow)) {
+        flagged.add(vLow);
+        findings.push(Finding(variantIssue.key,
+          "label-case-variant", "warning",
+          "label " + pyRepr(vLabel) +
+          " differs only by case from " +
+          pyRepr(majority.get(vLow)) +
+          " used on most issues, which splits label filters",
+          variantIssue.line));
+      }
+    }
+  }
+  return findings;
+}
+function riskLevel(score) {
+  if (score >= 20) return "HIGH";
+  if (score >= 6) return "MEDIUM";
+  return "LOW";
+}
+function countPairs(values) {
+  var counter = new Map();
+  for (var v of values) {
+    counter.set(v, (counter.get(v) || 0) + 1);
+  }
+  var pairs = Array.from(counter.entries()).sort(
+    function (a, b) { return b[1] - a[1] || cmpStr(a[0], b[0]); });
+  return { __pairs: pairs };
+}
+function summarize(issues, findings) {
+  var errors = findings.filter(function (f) {
+    return f.severity === "error";
+  });
+  var warnings = findings.filter(function (f) {
+    return f.severity === "warning";
+  });
+  var byLine = new Map();
+  function lineCounts(line) {
+    if (!byLine.has(line)) byLine.set(line, [0, 0]);
+    return byLine.get(line);
+  }
+  for (var f of findings) {
+    if (f.line === null) continue;
+    if (f.severity === "error") lineCounts(f.line)[0]++;
+    else lineCounts(f.line)[1]++;
+  }
+  var perIssue = issues.map(function (issue) {
+    var counts = lineCounts(issue.line);
+    var score = 10 * counts[0] + 3 * counts[1];
+    return {
+      issue: issue.key,
+      summary: issue.summary,
+      status: issue.status_raw || "unknown",
+      priority: issue.priority || "-",
+      assignee: personIsMissing(issue.assignee) ?
+        "(unassigned)" : issue.assignee,
+      errors: counts[0],
+      warnings: counts[1],
+      score: score,
+      risk: riskLevel(score)
+    };
+  });
+  perIssue.sort(function (a, b) {
+    return b.score - a.score || cmpStr(a.issue, b.issue);
+  });
+  var openIssues = issues.filter(function (i) {
+    return i.status_class === "open";
+  });
+  var doneIssues = issues.filter(function (i) {
+    return i.status_class === "done";
+  });
+  var byStatus = countPairs(issues.map(function (i) {
+    return i.status_raw || "(missing)";
+  }));
+  var byType = countPairs(issues.map(function (i) {
+    return i.type_raw || "(missing)";
+  }));
+  var byPriority = {};
+  var priorityTotal = 0;
+  for (var p of VALID_PRIORITIES) {
+    byPriority[p] = issues.filter(function (i) {
+      return i.priority === p;
+    }).length;
+    priorityTotal += byPriority[p];
+  }
+  byPriority.unknown = issues.length - priorityTotal;
+  var assigneeTable = new Map();
+  for (var openIssue of openIssues) {
+    var name = personIsMissing(openIssue.assignee) ?
+      "(unassigned)" : openIssue.assignee;
+    if (!assigneeTable.has(name)) {
+      assigneeTable.set(name, { assignee: name, open: 0,
+        errors: 0, warnings: 0 });
+    }
+    var entry = assigneeTable.get(name);
+    entry.open++;
+    entry.errors += lineCounts(openIssue.line)[0];
+    entry.warnings += lineCounts(openIssue.line)[1];
+  }
+  var byAssignee = Array.from(assigneeTable.values()).sort(
+    function (a, b) {
+      return b.open - a.open || cmpStr(a.assignee, b.assignee);
+    });
+  function topValues(fieldValues) {
+    var counter = new Map();
+    for (var values of fieldValues) {
+      for (var v of new Set(values)) {
+        counter.set(v, (counter.get(v) || 0) + 1);
+      }
+    }
+    var pairs = Array.from(counter.entries()).sort(
+      function (a, b) {
+        return b[1] - a[1] || cmpStr(a[0], b[0]);
+      }).slice(0, 5);
+    return { __pairs: pairs };
+  }
+  var topLabels = topValues(issues.map(function (i) {
+    return i.labels;
+  }));
+  var topComponents = topValues(issues.map(function (i) {
+    return i.components;
+  }));
+  var topSprints = topValues(issues.map(function (i) {
+    return i.sprints.map(function (s) { return s.name; });
+  }));
+  var openPoints = 0;
+  var anyPoints = false;
+  for (var oi of openIssues) {
+    if (oi.story_points !== null && oi.story_points > 0) {
+      openPoints += oi.story_points;
+      anyPoints = true;
+    }
+  }
+  var openPointsValue;
+  if (!anyPoints) openPointsValue = 0;
+  else if (Number.isInteger(openPoints)) {
+    openPointsValue = openPoints;
+  } else {
+    openPointsValue = new PyFloat(openPoints);
+  }
+  var denom = Math.max(issues.length, 1);
+  var health = Math.max(0, 100 - Math.floor(
+    (100 * errors.length + 20 * warnings.length) / denom));
+  var byCode = countPairs(findings.map(function (x) {
+    return x.code;
+  }));
+  return {
+    issues: issues.length,
+    findings: findings.length,
+    errors: errors.length,
+    warnings: warnings.length,
+    health_score: health,
+    open_issues: openIssues.length,
+    done_issues: doneIssues.length,
+    by_status: byStatus,
+    by_type: byType,
+    by_priority: byPriority,
+    by_assignee: byAssignee,
+    busiest_assignee: byAssignee.length ? byAssignee[0] : null,
+    open_story_points: openPointsValue,
+    top_labels: topLabels,
+    top_components: topComponents,
+    top_sprints: topSprints,
+    findings_by_code: byCode,
+    per_issue: perIssue
+  };
+}
+function renderText(summary, findings, opts, asOf) {
+  var lines = [];
+  lines.push("jira-issue-doctor " + VERSION);
+  lines.push("Issues: " + summary.issues + "  Open: " +
+    summary.open_issues + "  Done: " + summary.done_issues);
+  lines.push("Audit date: " + fmtDateTime(asOf) +
+    "  Stale limit: " + opts.stale_days + " days");
+  lines.push("Health score: " + summary.health_score + "/100");
+  lines.push("Errors: " + summary.errors + "  Warnings: " +
+    summary.warnings);
+  var points = summary.open_story_points;
+  lines.push("Open story points: " +
+    (points instanceof PyFloat ? pyFloatStr(points.v) :
+      String(points)));
+  var busiest = summary.busiest_assignee;
+  if (busiest !== null && busiest.open > 0) {
+    lines.push("Busiest assignee: " + busiest.assignee +
+      " with " + busiest.open + " open " +
+      (busiest.open === 1 ? "issue" : "issues"));
+  }
+  lines.push("");
+  lines.push("By status:");
+  for (var bs of summary.by_status.__pairs) {
+    lines.push("  " + bs[0] + ": " + bs[1]);
+  }
+  lines.push("By type:");
+  for (var bt of summary.by_type.__pairs) {
+    lines.push("  " + bt[0] + ": " + bt[1]);
+  }
+  lines.push("By priority:");
+  for (var p of VALID_PRIORITIES.concat(["unknown"])) {
+    lines.push("  " + padRight(p, 10) + " " +
+      summary.by_priority[p]);
+  }
+  if (summary.top_labels.__pairs.length) {
+    lines.push("Top labels:");
+    for (var tl of summary.top_labels.__pairs) {
+      lines.push("  " + tl[0] + ": " + tl[1]);
+    }
+  }
+  if (summary.top_components.__pairs.length) {
+    lines.push("Top components:");
+    for (var tc of summary.top_components.__pairs) {
+      lines.push("  " + tc[0] + ": " + tc[1]);
+    }
+  }
+  if (summary.top_sprints.__pairs.length) {
+    lines.push("Top sprints:");
+    for (var ts of summary.top_sprints.__pairs) {
+      lines.push("  " + ts[0] + ": " + ts[1]);
+    }
+  }
+  lines.push("");
+  lines.push("Open issues per assignee:");
+  lines.push(padRight("assignee", 20) + " " +
+    padLeft("open", 5) + " " + padLeft("errors", 6) + " " +
+    padLeft("warnings", 8));
+  for (var entry of summary.by_assignee) {
+    lines.push(padRight(cpSlice(entry.assignee, 20), 20) +
+      " " + padLeft(entry.open, 5) + " " +
+      padLeft(entry.errors, 6) + " " +
+      padLeft(entry.warnings, 8));
+  }
+  lines.push("");
+  lines.push("Per-issue health table (riskiest first):");
+  lines.push(padRight("issue", 10) + " " +
+    padRight("summary", 28) + " " + padRight("status", 14) +
+    " " + padRight("priority", 8) + " " +
+    padRight("assignee", 16) + " " + padLeft("errors", 6) +
+    " " + padLeft("warnings", 8) + " " +
+    padLeft("score", 5) + " " + padRight("risk", 6));
+  for (var item of summary.per_issue) {
+    lines.push(padRight(item.issue, 10) + " " +
+      padRight(cpSlice(item.summary, 28), 28) + " " +
+      padRight(cpSlice(item.status, 14), 14) + " " +
+      padRight(item.priority, 8) + " " +
+      padRight(cpSlice(item.assignee, 16), 16) + " " +
+      padLeft(item.errors, 6) + " " +
+      padLeft(item.warnings, 8) + " " +
+      padLeft(item.score, 5) + " " + padRight(item.risk, 6));
+  }
+  if (findings.length) {
+    lines.push("");
+    lines.push("Findings by code:");
+    for (var fc of summary.findings_by_code.__pairs) {
+      lines.push("  " + fc[0] + " x" + fc[1]);
+    }
+    lines.push("");
+    lines.push("Findings:");
+    var grouped = new Map();
+    for (var f of findings) {
+      var gk = f.severity + "\x00" + f.code;
+      if (!grouped.has(gk)) {
+        grouped.set(gk, { severity: f.severity,
+          code: f.code, items: [] });
+      }
+      grouped.get(gk).items.push(f);
+    }
+    var groups = Array.from(grouped.values()).sort(
+      function (a, b) {
+        var sa = a.severity === "error" ? 0 : 1;
+        var sb = b.severity === "error" ? 0 : 1;
+        return sa - sb || b.items.length - a.items.length ||
+          cmpStr(a.code, b.code);
+      });
+    for (var group of groups) {
+      lines.push("[" + group.severity.toUpperCase() + "] " +
+        group.code + " x" + group.items.length);
+      var shown = opts.verbose ? group.items :
+        group.items.slice(0, opts.max_examples);
+      for (var shownItem of shown) {
+        lines.push("  " + shownItem.issue + ": " +
+          shownItem.message);
+      }
+      if (group.items.length > shown.length) {
+        lines.push("  ... and " +
+          (group.items.length - shown.length) +
+          " more (use --verbose)");
+      }
+    }
+  } else {
+    lines.push("");
+    lines.push("No findings. This export is clean.");
+  }
+  return lines.join("\n") + "\n";
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i), c = s[i];
+    if (c === '"') out += '\\"';
+    else if (c === "\\") out += "\\\\";
+    else if (c === "\b") out += "\\b";
+    else if (c === "\f") out += "\\f";
+    else if (c === "\n") out += "\\n";
+    else if (c === "\r") out += "\\r";
+    else if (c === "\t") out += "\\t";
+    else if (code < 0x20 || code > 0x7e) {
+      out += "\\u" + code.toString(16).padStart(4, "0");
+    } else out += c;
+  }
+  return out + '"';
+}
+function pyJson(value, indent) {
+  var pad = "  ".repeat(indent);
+  var padIn = "  ".repeat(indent + 1);
+  if (value === null) return "null";
+  if (value instanceof PyFloat) {
+    if (Number.isNaN(value.v)) return "NaN";
+    if (value.v === Infinity) return "Infinity";
+    if (value.v === -Infinity) return "-Infinity";
+    return pyFloatStr(value.v);
+  }
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (v) {
+      return padIn + pyJson(v, indent + 1);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var pairs = value.__pairs || Object.entries(value);
+  if (!pairs.length) return "{}";
+  return "{\n" + pairs.map(function (kv) {
+    return padIn + pyJsonEscape(kv[0]) + ": " +
+      pyJson(kv[1], indent + 1);
+  }).join(",\n") + "\n" + pad + "}";
+}
+function renderJson(summary, findings, asOf) {
+  var report = {
+    tool: "jira-issue-doctor",
+    version: VERSION,
+    as_of: fmtDateTimeSec(asOf),
+    summary: summary,
+    findings: findings.map(function (f) {
+      return { issue: f.issue, code: f.code,
+        severity: f.severity, message: f.message };
+    })
+  };
+  return pyJson(report, 0) + "\n";
+}
+function csvField(value) {
+  var s = String(value);
+  if (/[",\r\n]/.test(s)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+function renderCsv(findings) {
+  var lines = ["issue,code,severity,message"];
+  for (var f of findings) {
+    lines.push([f.issue, f.code, f.severity, f.message]
+      .map(csvField).join(","));
+  }
+  return lines.join("\n") + "\n";
+}
+window.runTool = function (inputText, options) {
+  options = options || {};
+  var staleDays = options.staleDays === undefined ||
+    options.staleDays === "" ? DEFAULT_STALE_DAYS :
+    Number(options.staleDays);
+  var maxExamples = options.maxExamples === undefined ||
+    options.maxExamples === "" ? DEFAULT_MAX_EXAMPLES :
+    Number(options.maxExamples);
+  if (staleDays < 0) {
+    throw new Error("--stale-days must be at least 0");
+  }
+  if (maxExamples < 0) {
+    throw new Error("--max-examples must be at least 0");
+  }
+  var asOf;
+  if (options.asOf === undefined || options.asOf === null ||
+      String(options.asOf) === "") {
+    // The CLI defaults --as-of to now (UTC).
+    asOf = { micro: BigInt(Date.now()) * 1000n, off: 0n };
+  } else {
+    asOf = parseTimestamp(String(options.asOf));
+    if (asOf === null) {
+      throw new Error("--as-of " +
+        pyRepr(String(options.asOf)) +
+        " is not a readable date");
+    }
+  }
+  var opts = { stale_days: staleDays,
+    max_examples: maxExamples,
+    verbose: Boolean(options.verbose) };
+  var text = inputText || "";
+  // The CLI opens the file as utf-8-sig, dropping one BOM.
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  var parsed = parseIssues(text, asOf);
+  var issues = parsed[0];
+  var findings = parsed[1].concat(audit(issues, asOf, opts));
+  var summary = summarize(issues, findings);
+  var format = options.format || "text";
+  if (format === "json") {
+    return renderJson(summary, findings, asOf);
+  }
+  if (format === "csv") return renderCsv(findings);
+  return renderText(summary, findings, opts, asOf);
+};
+</script>
+<script>
+var SAMPLE = `Issue key,Issue id,Summary,Issue Type,Status,Priority,Assignee,Reporter,Created,Updated,Due date,Resolved,Labels,Labels,Components,Components,Sprint,Sprint,Story Points,Parent,Parent summary,Time Spent,Original Estimate,Remaining Estimate,Resolution,Fix versions,Affects versions,Description
+PROJ-101,1001,Guest checkout,Story,In Progress,High,Tom Reed,Maya Chen,2026-12-01,2026-12-16,2026-12-22,,checkout,checkout,Web,,Sprint 24,,5,PROJ-100,Checkout revamp,7200,14400,7200,Unresolved,2.0,,Let shoppers check out without an account.
+PROJ-100,1002,Checkout revamp,Epic,In Progress,High,Sara Kim,Maya Chen,2026-11-20,2026-12-15,,,Checkout,,Web,,Sprint 24,,,,,,,,Unresolved,2.0,,Revamp the whole checkout flow.
+PROJ-102,1003,Add coupon codes,Task,Done,Medium,Ana Ruiz,Maya Chen,2026-12-01,2026-12-10,2026-12-11,2026-12-10,checkout,,Web,,Sprint 23,,3,,,7200,7200,0,Unresolved,1.9,,Accept coupon codes at checkout.
+PROJ-103,1004,Fix password reset email,Task,Closed,Medium,Omar Ali,Priya Nair,2026-12-02,2026-12-09,2026-12-10,,auth,,API,,"[id=24,rapidViewId=3,state=ACTIVE,name=Sprint 24,startDate=2026-12-14,endDate=2026-12-28,sequence=24]",,2,,,3600,3600,0,Done,1.9,,Reset emails land in spam.
+PROJ-104,1005,Add gift cards,Story,In Progress,Medium,Ana Ruiz,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,checkout,,Web,,Sprint 24,,2,,,3600,7200,3600,Fixed,,,Sell and redeem gift cards.
+PROJ-105,1006,Backfill order totals,Task,Done,Low,Tom Reed,Omar Ali,2026-12-10,2026-12-10,2026-12-12,2026-12-05,data,,API,,Sprint 23,,1,,,3600,3600,0,Done,,,Backfill missing order totals.
+PROJ-106,1007,Migrate billing cron,Task,To Do,Medium,Tom Reed,Omar Ali,2026-11-25,2026-12-15,2026-12-01,,billing,,Billing,,Sprint 24,,3,,,,3600,3600,Unresolved,,,Move the billing cron to the new scheduler.
+PROJ-107,1008,Checkout is down for EU shoppers,Bug,To Do,Highest,,Priya Nair,2026-12-15,2026-12-17,2026-12-20,,bug,,Web,,Sprint 24,,,,,,3600,3600,Unresolved,,1.9,EU shoppers cannot complete checkout.
+PROJ-108,1009,Wishlist sharing,Story,In Progress,Medium,,Maya Chen,2026-12-08,2026-12-14,2026-12-29,,frontend,,Web,,Sprint 24,,,,,,3600,3600,Unresolved,,,Share a wishlist by link.
+PROJ-109,1010,Tidy admin menu,Task,To Do,,Sara Kim,,2026-12-10,2026-12-15,,,admin,,Web,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Group the admin menu items.
+PROJ-110,1011,Search indexing rework,Story,In Progress,Medium,Sara Kim,Maya Chen,2026-08-01,2026-09-15,2027-02-01,,backend,,API,,Sprint 18,,5,,,,3600,3600,Unresolved,,,Rework the search index pipeline.
+PROJ-111,1012,Migrate billing cron!,Task,To Do,Medium,Ana Ruiz,Omar Ali,2026-12-10,2026-12-15,2026-12-29,,billing,,Billing,,Sprint 24,,3,,,,3600,3600,Unresolved,,,Move the billing cron to the new scheduler.
+PROJ-112,1013,Loyalty points,Story,To Do,Medium,Tom Reed,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,loyalty,,Web,,Sprint 24,,-3,,,,3600,3600,Unresolved,,,Award loyalty points on every order.
+PROJ-113,1014,Referral program,Story,Done,Medium,Ana Ruiz,Maya Chen,2026-12-01,2026-12-09,2026-12-10,2026-12-09,growth,,Web,,Sprint 23,,five,,,7200,7200,0,Done,1.9,,Refer a friend for store credit.
+PROJ-114,1015,Write migration script,Sub-task,To Do,Medium,Omar Ali,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,data,,API,,Sprint 24,,,,,,3600,3600,Unresolved,,,Script the data migration.
+PROJ-115,1016,Mobile app relaunch,Epic,In Progress,High,Sara Kim,Maya Chen,2026-12-10,2026-12-15,,,mobile,,Mobile,,Sprint 24,,,,,,,,Unresolved,,,Relaunch the mobile app.
+PROJ-116,1017,,Task,To Do,Medium,Ana Ruiz,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,admin,,Web,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Summary was lost in an import.
+PROJ-117,1018,Review access logs,Task,To Do,Low,Omar Ali,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,audit,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,
+PROJ-118,1019,Session drops on mobile,Bug,In Progress,High,Ana Ruiz,Priya Nair,2026-11-20,2026-12-16,2026-12-23,2026-12-02,bug,,Mobile,,"[id=19,rapidViewId=3,state=CLOSED,name=Sprint 19,startDate=2026-11-16,endDate=2026-11-30,completeDate=2026-11-30,sequence=19]",,,,,3600,7200,3600,Unresolved,,1.9,Mobile sessions drop after login.
+PROJ-119,1020,Legacy report cleanup,Task,Done,Low,Tom Reed,Omar Ali,2026-05-20,2026-06-01,2026-06-02,2026-06-01,reports,,API,,Sprint 12,,2,,,3600,3600,3600,Done,,,Remove the legacy reports.
+PROJ-120,1021,Investigate slow reports,Task,In Progress,High,Sara Kim,Omar Ali,2026-12-10,2026-12-15,2026-12-29,,reports,,API,,Sprint 24,,2,,,10800,,soon,Unresolved,,,Find why monthly reports crawl.
+PROJ-121,1022,Rename settings tab,Story,To Do,Low,Ana Ruiz,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,frontend,,Web,,Sprint 24,,0,,,,3600,3600,Unresolved,,,Rename the settings tab to preferences.
+PROJ-122,1023,Spike on caching,Task,Frobnicate,Medium,Tom Reed,Maya Chen,,2026-12-15,2026-12-29,,backend,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Spike on response caching.
+PROJ-123,1024,Upgrade Node runtime,Task,To Do,Critical,Omar Ali,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,backend,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Move to the current Node LTS.
+PROJ-124,1025,Import legacy users,Task,To Do,Medium,Ana Ruiz,Maya Chen,not-a-date,2026-12-15,2026-12-29,,data,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Import users from the old CRM.
+PROJ-125,1026,Plan January launch,Task,To Do,Medium,Sara Kim,Maya Chen,2027-01-05,2027-01-05,2027-02-01,,launch,,Web,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Plan the January launch.
+PROJ-101,1027,Guest checkout follow up,Task,To Do,Medium,Tom Reed,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,checkout,,Web,,Sprint 24,,1,PROJ-100,Checkout revamp,,3600,3600,Unresolved,,,Follow up work from guest checkout.
+,1028,Orphaned import row,Task,To Do,Medium,Ana Ruiz,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,data,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Row imported without an issue key.
+PROJ-126,1099,Broken export row,Task,To Do,Medium,Sara Kim,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,data,,API,,Sprint 24,,2,,,3600,3600,Unresolved,,,Extra field,one too many,still extra
+`;
+var SAMPLE_CLEAN = `Issue key,Issue id,Summary,Issue Type,Status,Priority,Assignee,Reporter,Created,Updated,Due date,Resolved,Labels,Labels,Components,Components,Sprint,Sprint,Story Points,Parent,Parent summary,Time Spent,Original Estimate,Remaining Estimate,Resolution,Fix versions,Affects versions,Description
+PROJ-1,1001,Checkout revamp,Epic,In Progress,High,Sara Kim,Maya Chen,2026-11-20,2026-12-15,,,checkout,,Web,,Sprint 24,,,,,,,,Unresolved,2.0,,Revamp the whole checkout flow.
+PROJ-2,1002,Guest checkout,Story,In Progress,High,Tom Reed,Maya Chen,2026-12-01,2026-12-16,2026-12-22,,checkout,payments,Web,API,Sprint 24,,5,PROJ-1,Checkout revamp,7200,14400,7200,Unresolved,2.0,,Let shoppers check out without an account.
+PROJ-3,1003,Add address validation,Task,To Do,Medium,Ana Ruiz,Omar Ali,2026-12-10,2026-12-15,2026-12-29,,checkout,,Web,,Sprint 25,,3,PROJ-1,Checkout revamp,,3600,3600,Unresolved,,,Validate postal codes at checkout.
+PROJ-4,1004,Cart total rounds down,Bug,In Review,Highest,Sara Kim,Priya Nair,2026-12-12,2026-12-17,2026-12-19,,bug,,API,,Sprint 24,,,,,3600,7200,3600,Unresolved,,1.9,Totals lose a cent on tax rounding.
+PROJ-5,1005,Saved payment methods,Story,Done,Medium,Tom Reed,Maya Chen,2026-11-25,2026-12-10,2026-12-11,2026-12-10,payments,,API,,Sprint 23,,8,PROJ-1,Checkout revamp,28800,28800,0,Done,1.9,,Store cards for returning shoppers.
+PROJ-6,1006,Write checkout tests,Sub-task,In Progress,Medium,Ana Ruiz,Tom Reed,2026-12-05,2026-12-16,2026-12-20,,tests,,Web,,Sprint 24,,,PROJ-2,Guest checkout,3600,7200,3600,Unresolved,,,Cover guest checkout with end to end tests.
+PROJ-7,1007,Upgrade payment SDK,Task,Done,Low,Omar Ali,Sara Kim,2026-11-28,2026-12-08,2026-12-09,2026-12-08,payments,,API,,Sprint 23,,2,,,14400,14400,0,Fixed,1.9,,Move to the current payment SDK.
+PROJ-8,1008,One click reorder,Story,To Do,Medium,Sara Kim,Omar Ali,2026-12-14,2026-12-16,2027-01-15,,checkout,,Web,,,,5,PROJ-1,Checkout revamp,,28800,28800,Unresolved,,,Reorder a past basket in one click.
+PROJ-9,1009,Invoice PDF missing tax line,Bug,Done,High,Ana Ruiz,Priya Nair,2026-12-02,2026-12-09,2026-12-10,2026-12-09,bug,,Billing,,Sprint 23,,,,,7200,7200,0,Done,1.9,1.8,Tax line missing from invoice PDFs.
+PROJ-10,1010,Document refund flow,Task,In Progress,Low,Tom Reed,Ana Ruiz,2026-12-11,2026-12-15,2026-12-30,,docs,,Billing,,Sprint 24,,1,,,1800,3600,1800,Unresolved,,,Write the refund runbook.
+`;
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () { inputEl.value = String(reader.result || ""); };
+  reader.readAsText(f);
+});
+document.getElementById("sample").addEventListener("click", function () {
+  inputEl.value = SAMPLE;
+  document.getElementById("opt-asof").value = "2026-12-18";
+});
+document.getElementById("sample-clean").addEventListener("click", function () {
+  inputEl.value = SAMPLE_CLEAN;
+  document.getElementById("opt-asof").value = "2026-12-18";
+});
+document.getElementById("run").addEventListener("click", function () {
+  var options = {
+    asOf: document.getElementById("opt-asof").value,
+    staleDays: document.getElementById("opt-stale").value,
+    format: document.getElementById("opt-format").value,
+    maxExamples: document.getElementById("opt-max").value,
+    verbose: document.getElementById("opt-verbose").checked
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "jira-issue-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>

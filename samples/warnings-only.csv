@@ -1,0 +1,12 @@
+Issue key,Issue id,Summary,Issue Type,Status,Priority,Assignee,Reporter,Created,Updated,Due date,Resolved,Labels,Labels,Components,Components,Sprint,Sprint,Story Points,Parent,Parent summary,Time Spent,Original Estimate,Remaining Estimate,Resolution,Fix versions,Affects versions,Description
+PROJ-201,1001,Search indexing rework,Story,In Progress,Medium,Sara Kim,Maya Chen,2026-09-01,2026-10-01,2027-01-31,,backend,,API,,Sprint 20,,5,,,,3600,3600,Unresolved,,,Rework the search index pipeline.
+PROJ-202,1002,Add retry to webhook sender,Task,To Do,,Tom Reed,Omar Ali,2026-12-10,2026-12-15,2026-12-29,,backend,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Retry failed webhooks twice.
+PROJ-203,1003,Refactor billing jobs,Task,To Do,Medium,,Priya Nair,2026-12-10,2026-12-15,2026-12-29,,billing,,Billing,,Sprint 24,,3,,,,3600,3600,Unresolved,,,Split the nightly billing job.
+PROJ-204,1004,Audit log export,Task,To Do,Medium,Ana Ruiz,,2026-12-10,2026-12-15,2026-12-29,,audit,,API,,Sprint 24,,2,,,,3600,3600,Unresolved,,,Export the audit log as CSV.
+PROJ-205,1005,Profile page redesign,Story,To Do,Medium,Tom Reed,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,frontend,,Web,,Sprint 24,,,,,,3600,3600,Unresolved,,,Redesign the profile page.
+PROJ-206,1006,Rename settings tab,Story,To Do,Low,Ana Ruiz,Maya Chen,2026-12-10,2026-12-15,2026-12-29,,frontend,,Web,,Sprint 24,,0,,,,3600,3600,Unresolved,,,Rename the settings tab to preferences.
+PROJ-207,1007,Investigate slow reports,Task,In Progress,High,Sara Kim,Omar Ali,2026-12-10,2026-12-15,2026-12-29,,reports,,API,,Sprint 24,,2,,,7200,,3600,Unresolved,,,Find why monthly reports crawl.
+PROJ-208,1008,Ship CSV import,Task,Done,Medium,Tom Reed,Maya Chen,2026-12-01,2026-12-10,2026-12-11,2026-12-10,import,,Web,,Sprint 23,,3,,,14400,14400,7200,Done,1.9,,Import contacts from CSV.
+PROJ-209,1009,Platform hardening,Epic,In Progress,High,Sara Kim,Maya Chen,2026-12-10,2026-12-15,,,backend,,API,,Sprint 24,,,,,,,,Unresolved,,,Harden the platform before launch.
+PROJ-210,1010,Refactor billing jobs!,Task,To Do,Medium,Omar Ali,Priya Nair,2026-12-10,2026-12-15,,,Backend,,Billing,,Sprint 24,,3,,,,3600,3600,Unresolved,,,
+PROJ-211,1011,Session drops on mobile,Bug,In Progress,High,Ana Ruiz,Priya Nair,2026-11-20,2026-12-16,2026-12-23,2026-12-01,bug,,Mobile,,"[id=19,rapidViewId=3,state=CLOSED,name=Sprint 19,startDate=2026-11-16,endDate=2026-11-30,completeDate=2026-11-30,sequence=19]",,,,,3600,7200,3600,Unresolved,,1.9,Mobile sessions drop after login.

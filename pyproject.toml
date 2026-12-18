@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jira-issue-doctor"
+version = "1.0.0"
+description = "Offline auditor for a Jira issues CSV export: done issues with no resolution, overdue and stale open issues, unassigned high priority work, missing story points, duplicate summaries, orphan subtasks, childless epics, label case variants, closed-sprint leftovers"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+jira-issue-doctor = "jira_issue_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["jira_issue_doctor"]
