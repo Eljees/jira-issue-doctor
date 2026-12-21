@@ -391,7 +391,7 @@ time, not a grade.
 python3 -m unittest discover -s tests
 ```
 
-141 tests, zero dependencies. Samples live in `samples/`
+144 tests, zero dependencies. Samples live in `samples/`
 and are covered by the test suite, so the numbers in
 this README cannot drift silently.
 
